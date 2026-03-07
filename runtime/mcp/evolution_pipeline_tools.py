@@ -211,8 +211,11 @@ def epoch_recommend() -> Dict[str, Any]:
 
 def bandit_state() -> Dict[str, Any]:
     """
-    Return the raw UCB1 bandit arm state from the landscape file.
-    Useful for monitoring exploration/exploitation balance.
+    Return the bandit arm state from the landscape file.
+
+    Exposes the active algorithm (ucb1 or thompson), arm win/loss data,
+    UCB1 scores, and Thompson escalation status. Useful for monitoring
+    exploration/exploitation balance and algorithm mode.
     """
     landscape_data = fitness_landscape_summary()
     if not landscape_data.get("ok"):
@@ -226,7 +229,14 @@ def bandit_state() -> Dict[str, Any]:
             "detail": "No bandit state recorded yet.",
         }
 
-    return {"ok": True, **bandit}
+    return {
+        "ok":                   True,
+        "algorithm_active":     landscape_data.get("algorithm_active", "ucb1"),
+        "thompson_active":      landscape_data.get("thompson_active", False),
+        "thompson_epoch_gate":  landscape_data.get("thompson_epoch_gate", 30),
+        "stable_epoch_count":   landscape_data.get("stable_epoch_count", 0),
+        **bandit,
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -244,3 +244,124 @@ class TestThompsonBanditSelector:
         t = ThompsonBanditSelector(rng=rng)
         t.record("dream", won=True)
         assert t.select() in AGENTS
+
+
+# ---------------------------------------------------------------------------
+# ThompsonBanditSelector — ADAAD-15A: persistence, observability, determinism
+# ---------------------------------------------------------------------------
+
+class TestThompsonPersistence:
+    def test_to_state_round_trip(self):
+        import random
+        rng = random.Random(1)
+        t = ThompsonBanditSelector(rng=rng)
+        t.record("architect", won=True)
+        t.record("beast", won=False)
+        state = t.to_state()
+        assert state["algorithm"] == "thompson"
+        assert state["arms"]["architect"]["wins"] == 1
+        assert state["arms"]["beast"]["losses"] == 1
+
+    def test_from_state_restores_wins_losses(self):
+        import random
+        state = {
+            "algorithm": "thompson",
+            "arms": {
+                "architect": {"wins": 5, "losses": 2},
+                "beast":     {"wins": 1, "losses": 3},
+                "dream":     {"wins": 0, "losses": 0},
+            },
+        }
+        t = ThompsonBanditSelector.from_state(state, rng=random.Random(99))
+        assert t._arms["architect"].wins == 5
+        assert t._arms["beast"].losses == 3
+        assert t.total_pulls == 11
+
+    def test_from_state_ignores_unknown_agents(self):
+        import random
+        state = {
+            "arms": {
+                "architect":    {"wins": 3, "losses": 1},
+                "ghost_agent":  {"wins": 99, "losses": 0},
+            }
+        }
+        t = ThompsonBanditSelector.from_state(state, rng=random.Random(7))
+        assert "ghost_agent" not in t._arms
+
+    def test_summary_structure(self):
+        import random
+        t = ThompsonBanditSelector(rng=random.Random(42))
+        t.record("dream", won=True)
+        s = t.summary()
+        assert s["algorithm"] == "thompson"
+        assert "total_pulls" in s
+        assert "arm_win_rates" in s
+        assert "arms" in s
+        assert s["selected"] is None   # not computable without live rng
+
+    def test_arm_win_rates_structure(self):
+        import random
+        t = ThompsonBanditSelector(rng=random.Random(5))
+        for _ in range(3):
+            t.record("architect", won=True)
+        t.record("architect", won=False)
+        rates = t.arm_win_rates()
+        assert rates["architect"] == pytest.approx(0.75)
+
+    def test_best_exploit_returns_highest_win_rate(self):
+        import random
+        t = ThompsonBanditSelector(rng=random.Random(0))
+        for _ in range(9):
+            t.record("dream", won=True)
+        t.record("dream", won=False)   # 9/10 = 0.9
+        for _ in range(3):
+            t.record("beast", won=True)
+        for _ in range(3):
+            t.record("beast", won=False)   # 0.5
+        assert t.best_exploit() == "dream"
+
+
+class TestThompsonDeterminism:
+    def test_sha256_seeded_select_is_deterministic(self):
+        """Same epoch_id → same SHA-256 seed → same selection."""
+        import random, hashlib
+        epoch_id = "epoch-2026-03-07T12:00:00"
+        seed = int(hashlib.sha256(epoch_id.encode()).hexdigest(), 16) % (2 ** 31)
+        runs = []
+        for _ in range(3):
+            rng = random.Random(seed)
+            t = ThompsonBanditSelector(rng=rng)
+            t.record("architect", won=True)
+            t.record("beast", won=False)
+            t.record("dream", won=True)
+            runs.append(t.select())
+        assert len(set(runs)) == 1   # all identical
+
+    def test_different_epoch_ids_may_differ(self):
+        """Different epoch_ids produce different seeds (probabilistically)."""
+        import random, hashlib
+        results = set()
+        for i in range(20):
+            epoch_id = f"epoch-{i:04d}"
+            seed = int(hashlib.sha256(epoch_id.encode()).hexdigest(), 16) % (2 ** 31)
+            rng = random.Random(seed)
+            t = ThompsonBanditSelector(rng=rng)
+            t.record("architect", won=True)
+            t.record("beast", won=False)
+            t.record("dream", won=True)
+            results.add(t.select())
+        # Over 20 epochs with randomised seeds, more than one agent should be selected
+        assert len(results) > 1
+
+
+class TestThompsonEpochGate:
+    """MIN_THOMPSON_EPOCHS constant governs Thompson activation."""
+
+    def test_min_thompson_epochs_is_thirty(self):
+        from runtime.autonomy.bandit_selector import MIN_THOMPSON_EPOCHS
+        assert MIN_THOMPSON_EPOCHS == 30
+
+    def test_min_thompson_epochs_exported(self):
+        import runtime.autonomy.bandit_selector as bs
+        assert hasattr(bs, "MIN_THOMPSON_EPOCHS")
+        assert "MIN_THOMPSON_EPOCHS" in bs.__all__

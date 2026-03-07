@@ -242,31 +242,49 @@ class BanditSelector:
         return selector
 
 
-# --- ThompsonBanditSelector (Phase 3 extension point) -----------------------
+# --- ThompsonBanditSelector --------------------------------------------------
 
 class ThompsonBanditSelector:
     """
-    Thompson Sampling bandit selector — Phase 3 extension point.
+    Thompson Sampling bandit selector — active when NonStationarityDetector
+    signals a reward-distribution shift AND total_pulls >= MIN_THOMPSON_EPOCHS.
 
     Samples from Beta(wins+1, losses+1) per agent and selects the highest
     sample. More adaptive than UCB1 for non-stationary reward distributions.
 
-    NOTE: Thompson Sampling uses random sampling (rng parameter). To preserve
-    determinism, callers MUST supply a seeded random.Random instance derived
-    from the epoch_id:
+    Determinism contract:
+        Callers MUST supply a seeded random.Random instance derived from a
+        deterministic epoch-scoped value (never Python's built-in hash()):
 
-        import random, hashlib
-        seed = int(hashlib.sha256(epoch_id.encode()).hexdigest(), 16) % (2**31)
-        rng  = random.Random(seed)
-        bandit = ThompsonBanditSelector(rng=rng)
+            import random, hashlib
+            seed = int(hashlib.sha256(epoch_id.encode()).hexdigest(), 16) % (2**31)
+            rng  = random.Random(seed)
+            bandit = ThompsonBanditSelector(rng=rng)
 
-    This class is NOT activated in v2.0.0. It is present as a verified
-    extension point pending Phase 3 ArchitectAgent approval.
+        This guarantees identical selections on replay given identical inputs.
+        Python's built-in hash() is PYTHONHASHSEED-randomised and MUST NOT
+        be used for seeding.
+
+    Persistence:
+        ThompsonBanditSelector is backed by the same ArmState dataclass as
+        BanditSelector. Use to_state()/from_state() for JSON persistence and
+        cross-epoch continuity. The rng is NOT persisted; callers re-seed
+        from epoch_id on each epoch boundary.
     """
+
+    ALGORITHM = "thompson"
 
     def __init__(self, rng: "random.Random", agents: Sequence[str] = AGENTS) -> None:  # type: ignore[name-defined]
         self._rng  = rng
         self._arms: Dict[str, ArmState] = {a: ArmState(agent=a) for a in agents}
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    @property
+    def total_pulls(self) -> int:
+        return sum(arm.pulls for arm in self._arms.values())
 
     def record(self, agent: str, won: bool) -> None:
         if agent not in self._arms:
@@ -286,6 +304,59 @@ class ThompsonBanditSelector:
         }
         return max(samples, key=lambda a: (samples[a], a))
 
+    def best_exploit(self) -> str:
+        """Return the agent with the highest raw win_rate (pure exploitation)."""
+        best = max(self._arms.values(), key=lambda arm: (arm.win_rate, -arm.pulls))
+        return best.agent
+
+    def arm_win_rates(self) -> Dict[str, float]:
+        """Return current win_rate for every arm."""
+        return {agent: round(arm.win_rate, 6) for agent, arm in self._arms.items()}
+
+    def summary(self) -> dict:
+        """Serialisable state snapshot for logging and health endpoints."""
+        return {
+            "algorithm":    self.ALGORITHM,
+            "total_pulls":  self.total_pulls,
+            "selected":     None,   # Thompson selection requires live rng; not computable here
+            "arm_win_rates": self.arm_win_rates(),
+            "arms":         {a: arm.to_dict() for a, arm in self._arms.items()},
+        }
+
+    # ------------------------------------------------------------------
+    # Persistence helpers
+    # ------------------------------------------------------------------
+
+    def to_state(self) -> dict:
+        """Export arm state for JSON persistence. rng is NOT serialised."""
+        return {
+            "algorithm": self.ALGORITHM,
+            "arms": {
+                agent: {"wins": arm.wins, "losses": arm.losses}
+                for agent, arm in self._arms.items()
+            },
+        }
+
+    @classmethod
+    def from_state(
+        cls,
+        state: dict,
+        rng: "random.Random",  # type: ignore[name-defined]
+        agents: Sequence[str] = AGENTS,
+    ) -> "ThompsonBanditSelector":
+        """Restore arm state from persisted dict. Caller provides fresh seeded rng."""
+        selector = cls(rng=rng, agents=agents)
+        for agent, data in state.get("arms", {}).items():
+            if agent in selector._arms:
+                selector._arms[agent].wins   = int(data.get("wins",   0))
+                selector._arms[agent].losses = int(data.get("losses", 0))
+        return selector
+
+
+# --- Thompson epoch gate constant --------------------------------------------
+
+MIN_THOMPSON_EPOCHS: int = 30  # Constitutional gate: ≥30 total bandit pulls before Thompson can activate
+
 
 __all__ = [
     "ArmState",
@@ -293,5 +364,6 @@ __all__ = [
     "ThompsonBanditSelector",
     "EXPLORATION_CONSTANT",
     "MIN_PULLS_FOR_BANDIT",
+    "MIN_THOMPSON_EPOCHS",
     "AGENTS",
 ]

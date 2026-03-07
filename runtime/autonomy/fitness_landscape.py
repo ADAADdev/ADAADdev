@@ -24,8 +24,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Optional
 
-from runtime.autonomy.bandit_selector import BanditSelector, ThompsonBanditSelector, MIN_PULLS_FOR_BANDIT, AGENTS
+import hashlib
+import random
+
+from runtime.autonomy.bandit_selector import (
+    BanditSelector,
+    ThompsonBanditSelector,
+    MIN_PULLS_FOR_BANDIT,
+    MIN_THOMPSON_EPOCHS,
+    AGENTS,
+)
 from runtime.autonomy.non_stationarity_detector import NonStationarityDetector
+
+# After this many consecutive stable epochs, de-escalate Thompson → UCB1
+THOMPSON_DEESCALATE_WINDOW: int = 5
 
 DEFAULT_LANDSCAPE_PATH = Path("data/fitness_landscape_state.json")
 
@@ -78,6 +90,7 @@ class FitnessLandscape:
         self._bandit: BanditSelector = BanditSelector()
         self._detector: NonStationarityDetector = NonStationarityDetector()
         self._thompson_active: bool = False
+        self._stable_epoch_count: int = 0   # consecutive stable epochs (de-escalation counter)
         self._load()
 
     # ------------------------------------------------------------------
@@ -106,9 +119,19 @@ class FitnessLandscape:
         }
         if live_rates:
             self._detector.record(live_rates)
-        # Escalate to Thompson Sampling if shift detected
-        if self._detector.is_non_stationary() and self._bandit.is_active:
+        # Escalate to Thompson Sampling if shift detected AND 30-epoch gate passed
+        if self._detector.is_non_stationary() and self._bandit.total_pulls >= MIN_THOMPSON_EPOCHS:
             self._thompson_active = True
+            self._stable_epoch_count = 0
+        elif self._thompson_active:
+            # De-escalation: count consecutive stable epochs; revert to UCB1 after window
+            if not self._detector.is_non_stationary():
+                self._stable_epoch_count += 1
+                if self._stable_epoch_count >= THOMPSON_DEESCALATE_WINDOW:
+                    self._thompson_active = False
+                    self._stable_epoch_count = 0
+            else:
+                self._stable_epoch_count = 0
         self._save()
 
     # ------------------------------------------------------------------
@@ -135,37 +158,45 @@ class FitnessLandscape:
         best = max(self._records.values(), key=lambda r: r.win_rate)
         return best.mutation_type if best.attempts > 0 else None
 
-    def recommended_agent(self) -> str:
+    def recommended_agent(self, epoch_id: Optional[str] = None) -> str:
         """
         Return the recommended agent persona for the next epoch.
 
         Phase 2 (UCB1 active when total_pulls >= MIN_PULLS_FOR_BANDIT):
           1. Plateau check always takes precedence — return 'dream' for max exploration.
-          2. If bandit is active: delegate to BanditSelector.select() (UCB1).
-          3. If bandit is inactive (sparse data): v1 decision tree fallback.
+          2. If Thompson is active: delegate to ThompsonBanditSelector (seeded from epoch_id).
+          3. If bandit is active: delegate to BanditSelector.select() (UCB1).
+          4. If bandit is inactive (sparse data): v1 decision tree fallback.
 
-        UCB1 algorithm:
-          score(agent) = win_rate(agent) + sqrt(2) × sqrt(ln(total_pulls) / pulls(agent))
-          Unpulled arms score +inf (guaranteed exploration).
+        Thompson activation gate (constitutional invariant):
+          - Requires _thompson_active=True (set by record() after NonStationarityDetector fires)
+          - Requires total_pulls >= MIN_THOMPSON_EPOCHS (30) — prevents premature escalation
+
+        Determinism contract:
+          - UCB1 path: pure function, no randomness.
+          - Thompson path: seeded from epoch_id via SHA-256 (deterministic across restarts).
+            If epoch_id is None, falls back to UCB1 to preserve determinism guarantee.
+
+        Args:
+            epoch_id: Optional stable identifier for the current epoch (e.g. ISO timestamp,
+                      mutation_id, or checkpoint hash). Used to seed Thompson's RNG
+                      deterministically. Required when Thompson is active.
         """
         if self.is_plateau():
             return "dream"
 
-        # Phase 3: Thompson Sampling when non-stationarity detected
-        if self._thompson_active and self._bandit.is_active:
-            import hashlib, random
-            # Deterministic rng seeded from current arm state hash
-            state_seed = abs(hash(str(sorted(
-                (a, arm.wins, arm.losses)
-                for a, arm in self._bandit._arms.items()
-            )))) % (2**31)
-            rng = random.Random(state_seed)
-            thompson = ThompsonBanditSelector(rng=rng)
-            for agent, arm in self._bandit._arms.items():
-                for _ in range(arm.wins):
-                    thompson.record(agent, won=True)
-                for _ in range(arm.losses):
-                    thompson.record(agent, won=False)
+        # Phase 3: Thompson Sampling when non-stationarity detected AND epoch gate met
+        if (
+            self._thompson_active
+            and self._bandit.total_pulls >= MIN_THOMPSON_EPOCHS
+            and epoch_id is not None
+        ):
+            # Deterministic seed: SHA-256 of epoch_id — never use hash() (PYTHONHASHSEED)
+            seed = int(hashlib.sha256(epoch_id.encode()).hexdigest(), 16) % (2 ** 31)
+            rng = random.Random(seed)
+            thompson = ThompsonBanditSelector.from_state(
+                self._bandit.to_state(), rng=rng
+            )
             return thompson.select()
 
         # Phase 2: UCB1 bandit when enough data has been collected
@@ -182,6 +213,11 @@ class FitnessLandscape:
 
     def summary(self) -> Dict[str, object]:
         """Return a serialisable summary for logging and health endpoints."""
+        algorithm_active = (
+            "thompson"
+            if (self._thompson_active and self._bandit.total_pulls >= MIN_THOMPSON_EPOCHS)
+            else "ucb1"
+        )
         return {
             "types": {
                 t: {"wins": r.wins, "losses": r.losses, "win_rate": r.win_rate}
@@ -190,9 +226,12 @@ class FitnessLandscape:
             "is_plateau":           self.is_plateau(),
             "recommended_agent":    self.recommended_agent(),
             "best_mutation_type":   self.best_mutation_type(),
+            "algorithm_active":     algorithm_active,
+            "thompson_active":      self._thompson_active,
+            "stable_epoch_count":   self._stable_epoch_count,
+            "thompson_epoch_gate":  MIN_THOMPSON_EPOCHS,
             "bandit":               self._bandit.summary(),
             "non_stationarity":     self._detector.arm_statistics(),
-            "thompson_active":      self._thompson_active,
         }
 
     # ------------------------------------------------------------------
@@ -208,6 +247,7 @@ class FitnessLandscape:
             },
             "bandit": self._bandit.to_state(),
             "thompson_active": self._thompson_active,
+            "stable_epoch_count": self._stable_epoch_count,
             "saved_at": time.time(),
         }
         self._path.write_text(json.dumps(state, indent=2))
@@ -228,5 +268,6 @@ class FitnessLandscape:
                 except Exception:  # pragma: no cover — corrupt bandit state, reset
                     self._bandit = BanditSelector()
             self._thompson_active = bool(state.get("thompson_active", False))
+            self._stable_epoch_count = int(state.get("stable_epoch_count", 0))
         except (json.JSONDecodeError, KeyError, TypeError):
             pass  # Corrupt state — start fresh
