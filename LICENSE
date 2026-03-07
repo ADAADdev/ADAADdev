@@ -1,0 +1,90 @@
+INNOVATIVE AI LLC PROPRIETARY SOFTWARE LICENSE
+ADAAD — Autonomous Decision Architecture for Adaptive Deployment
+
+Copyright (c) 2024–2026 Innovative AI LLC. All Rights Reserved.
+
+===============================================================================
+PROPRIETARY AND CONFIDENTIAL
+===============================================================================
+
+This software, its source code, object code, documentation, architecture
+specifications, agent configurations, governance schemas, audit frameworks,
+and all associated intellectual property (collectively, the "Software") are
+the exclusive proprietary property of Innovative AI LLC ("Company").
+
+NOTE ON LICENSE TRANSITION: This repository was previously distributed under
+the MIT License. The MIT License applies to all copies and forks made prior
+to 2026-03-07. From 2026-03-07 forward, all new contributions and
+distributions are governed exclusively by this Proprietary License.
+
+-------------------------------------------------------------------------------
+GRANT OF LICENSE
+-------------------------------------------------------------------------------
+
+NO LICENSE IS GRANTED by the mere possession, access, or viewing of this
+repository or its contents. Any use, reproduction, modification, distribution,
+sublicensing, reverse engineering, decompilation, or derivative work creation
+is STRICTLY PROHIBITED without a separately executed, signed commercial
+license agreement issued directly by Innovative AI LLC.
+
+Authorized use of the Software is limited exclusively to:
+  (a) Personnel who are employees or contractors of Innovative AI LLC operating
+      under a current, valid employment or services agreement; or
+  (b) Organizations that hold a currently valid, executed Commercial License
+      Agreement ("CLA") issued by Innovative AI LLC.
+
+-------------------------------------------------------------------------------
+RESTRICTIONS
+-------------------------------------------------------------------------------
+
+Unless explicitly authorized in a signed CLA, the following are PROHIBITED:
+
+  1. Copying, reproducing, or storing any portion of the Software
+  2. Distributing, sublicensing, selling, or transferring the Software
+  3. Deploying the Software in any commercial, government, or public environment
+  4. Training, fine-tuning, or incorporating the Software into any AI/ML model
+  5. Reverse engineering, decompiling, or disassembling the Software
+  6. Creating derivative works based on the Software
+  7. Using the Software to build competing products or services
+  8. Disclosing, publishing, or sharing the Software or its architecture with
+     any third party without written consent from Innovative AI LLC
+
+-------------------------------------------------------------------------------
+INTELLECTUAL PROPERTY
+-------------------------------------------------------------------------------
+
+All intellectual property rights in the Software, including but not limited to
+patents, copyrights, trade secrets, trademarks, and proprietary methods, are
+and shall remain the exclusive property of Innovative AI LLC.
+
+The ADAAD name, DUSTADAAD governance framework, Autonomy Loop architecture,
+and all associated conceptual primitives are trade secrets and proprietary
+marks of Innovative AI LLC.
+
+-------------------------------------------------------------------------------
+NO WARRANTY
+-------------------------------------------------------------------------------
+
+THE SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND. INNOVATIVE AI
+LLC MAKES NO WARRANTIES, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, OR
+NON-INFRINGEMENT. THE COMPANY ASSUMES NO LIABILITY FOR ANY DAMAGES ARISING
+FROM UNAUTHORIZED OR AUTHORIZED USE OF THE SOFTWARE.
+
+-------------------------------------------------------------------------------
+ENFORCEMENT
+-------------------------------------------------------------------------------
+
+Unauthorized use of this Software constitutes misappropriation of trade
+secrets and infringement of intellectual property rights and will be subject
+to all available civil and criminal remedies, including injunctive relief,
+monetary damages, and attorney's fees.
+
+To obtain a commercial license, contact:
+  Innovative AI LLC
+  licensing@innovativeai.llc
+  https://github.com/ADAADdev
+
+===============================================================================
+ALL RIGHTS RESERVED — INNOVATIVE AI LLC — 2024–2026
+===============================================================================

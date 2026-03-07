@@ -1,0 +1,287 @@
+# ADAAD Roadmap
+
+> **Constitutional principle:** Every item on this roadmap must be approved by ArchitectAgent before implementation, governed by the mutation pipeline before merge, and evidenced in the release notes before promotion.
+
+---
+
+## What ships today — v3.0.0
+
+The self-improving loop is live. Three AI agents compete. The fittest mutations survive. Weights adapt. Evidence is permanent.
+
+| Subsystem | Status | Description |
+|-----------|--------|-------------|
+| `AIMutationProposer` | ✅ shipped | Claude API connected — Architect / Dream / Beast personas |
+| `EvolutionLoop` | ✅ shipped | 5-phase epoch orchestrator, `EpochResult` dataclass |
+| `WeightAdaptor` | ✅ shipped | Momentum-descent scoring weight adaptation (`LR=0.05`) |
+| `FitnessLandscape` | ✅ shipped | Per-type win/loss ledger, plateau detection |
+| `PopulationManager` | ✅ shipped | BLX-alpha GA, MD5 deduplication, elite preservation |
+| `BanditSelector` | ✅ shipped | UCB1 multi-armed bandit agent selection (Phase 2) |
+| `EpochTelemetry` | ✅ shipped | Append-only analytics engine, health indicators |
+| MCP Evolution Tools | ✅ shipped | 5 read-only observability endpoints for the pipeline |
+| `GovernanceGate` | ✅ shipped | Constitutional authority — the only surface that approves mutations |
+| Evidence Ledger | ✅ shipped | Append-only, SHA-256 hash-chained, replay-proof |
+| Deterministic Replay | ✅ shipped | Every decision byte-identical on re-run; divergence halts |
+
+---
+
+## Phase 3 — Adaptive Penalty Weights
+
+**Status:** ✅ shipped (v2.1.0)
+
+Currently `risk_penalty` (0.20) and `complexity_penalty` (0.10) are static. Phase 3 makes them adaptive by harvesting post-merge telemetry:
+
+- **`WeightAdaptor` Phase 2 unlock** — Extend momentum-descent to include `risk_penalty` and `complexity_penalty` using post-merge outcome data from the evidence ledger.
+- **Telemetry feedback loop** — `EpochTelemetry` drives weight adjustments: if high-risk mutations consistently underperform, `risk_penalty` climbs; if complexity is rarely determinative, it decays.
+- **Thompson Sampling activation** — `ThompsonBanditSelector` (already implemented, not yet wired) activates as an alternative to UCB1 when non-stationary reward is detected across ≥30 epochs.
+- **Gate:** ArchitectAgent approval + `≥30 epoch` data requirement before Phase 2 weight activation.
+
+**Acceptance criteria:**
+- `risk_penalty` and `complexity_penalty` in `[0.05, 0.70]` bounds at all times
+- Weight trajectory stored in telemetry for every epoch
+- `WeightAdaptor.prediction_accuracy > 0.60` by epoch 20
+
+---
+
+## Phase 4 — Semantic Mutation Diff Engine
+
+**Target:** v2.2.0 ✅ · Requires: Phase 3 shipped
+
+Replace the heuristic complexity/risk scoring with AST-aware semantic analysis:
+
+- **`SemanticDiffEngine`** (`runtime/autonomy/semantic_diff.py`) — AST-based mutation diff: counts node insertions/deletions, detects control-flow changes, measures cyclomatic complexity delta.
+- **Risk scoring upgrade** — Replace `mutation_risk_scorer.py`'s regex heuristics with semantic parse-tree analysis. Score is now: `(ast_depth_delta × 0.3) + (cyclomatic_delta × 0.4) + (import_surface_delta × 0.3)`.
+- **Lineage confidence scoring** — Mutations that are semantically close to previous accepted mutations get a lineage bonus; semantically novel mutations get an exploration bonus.
+- **Gate:** Requires semantic diff to produce identical scores on identical AST inputs (determinism CI job).
+
+---
+
+## Phase 5 — Multi-Repo Federation
+
+**Status:** ✅ shipped (v3.0.0)
+
+Extends ADAAD from single-repo mutation to governed cross-repo evolution:
+
+- **HMAC Key Validation (M-05)** — `key_registry.py` enforces minimum-length key at boot; fail-closed on absent key material.
+- **Cross-repo lineage** — `LineageLedgerV2` extended with `federation_origin` field; mutations carry their source-repo epoch chain.
+- **FederationMutationBroker** — Governed cross-repo mutation propagation; GovernanceGate approval required in BOTH source and destination repos.
+- **FederatedEvidenceMatrix** — Cross-repo determinism verification gate; `divergence_count == 0` required before promotion.
+- **EvolutionFederationBridge + ProposalTransportAdapter** — Lifecycle wiring for broker and evidence matrix within `EvolutionRuntime`.
+- **Federated evidence bundle** — Release gate output includes `federated_evidence` section; non-zero divergence_count blocks promotion.
+- **Federation Determinism CI** — `.github/workflows/federation_determinism.yml` enforces 0-divergence invariant on every PR touching federation paths.
+- **HMAC key rotation runbook** — `docs/runbooks/hmac_key_rotation.md` operational documentation.
+
+---
+
+## Phase 6 — Autonomous Roadmap Self-Amendment
+
+**Status:** ✅ shipped · **Closed:** 2026-03-07 · **Released:** v3.1.0 · Promoted from backlog: 2026-03-06
+
+The mutation engine proposes amendments to this roadmap itself. Phase 5 delivery
+confirms the constitutional and determinism infrastructure required for this
+capability is now in place.
+
+**Constitutional principle:** ADAAD proposes. Humans approve. The roadmap never
+self-promotes without a human governor sign-off recorded in the governance ledger.
+
+---
+
+### M6-01 — RoadmapAmendmentEngine ✅ shipped (v3.1.0-dev)
+
+`runtime/autonomy/roadmap_amendment_engine.py`
+
+Governed propose → approve → reject → verify_replay lifecycle for ROADMAP.md
+amendments. Authority invariants:
+
+- `authority_level` hardcoded to `"governor-review"` — injection blocked
+- `diff_score ∈ [0.0, 1.0]` enforced; scoring penalises deferred/cancelled milestones
+- `lineage_chain_hash = SHA-256(prior_roadmap_hash:content_hash)` on every proposal
+- `DeterminismViolation` on replay hash divergence — proposal halts immediately
+- `GovernanceViolation` on short rationale (< 10 words) or invalid milestone status
+
+**Acceptance criteria:**
+- ≥85% test pass rate across 22 replay scenarios: **✅ 100%**
+- JSON round-trip produces identical content_hash: **✅**
+- Double-approval by same governor rejected: **✅**
+- Terminal status blocks further transitions: **✅**
+
+---
+
+### M6-02 — ProposalDiffRenderer ✅ shipped (v3.1.0-dev)
+
+`runtime/autonomy/proposal_diff_renderer.py`
+
+Renders `RoadmapAmendmentProposal` as structured Markdown diff for:
+- GitHub PR description auto-population
+- Aponi IDE evidence viewer (D4 integration)
+- Governance audit bundle output
+
+Output sections: header + score bar, lineage fingerprints, rationale, milestone
+delta table, governance status, phase transition log.
+
+---
+
+### M6-03 — EvolutionLoop integration ✅ shipped (v3.1.0) · PR-PHASE6-02
+
+`runtime/evolution/evolution_loop.py` — `_evaluate_m603_amendment_gates()`
+
+`RoadmapAmendmentEngine.propose()` wired into the Phase 5 epoch orchestrator.
+After every Nth epoch (configurable via `ADAAD_AMENDMENT_TRIGGER_INTERVAL`,
+default 10), the loop evaluates all six prerequisite gates deterministically.
+
+**Prerequisite gates (all evaluated in order; any failure halts without aborting epoch):**
+1. `GATE-M603-01` — `epoch_count % trigger_interval == 0`
+2. `GATE-M603-02` — `EpochTelemetry.health_score(last_10) >= 0.80`
+3. `GATE-M603-03` — `FederatedEvidenceMatrix.divergence_count == 0` (if federation enabled)
+4. `GATE-M603-04` — `WeightAdaptor.prediction_accuracy > 0.60`
+5. `GATE-M603-05` — `len(RoadmapAmendmentEngine.list_pending()) == 0`
+6. `GATE-M603-06` — `amendment_trigger_interval >= 5` (misconfiguration guard)
+
+**Acceptance criteria:**
+- `EpochResult.amendment_proposed == True` only when all 6 gates pass: **✅**
+- Amendment evaluation failure does NOT abort epoch (fail-closed, non-fatal): **✅**
+- Identical epoch inputs produce identical gate verdicts (determinism CI job): **✅**
+- `INVARIANT PHASE6-STORM-0` — at most 1 pending amendment per node: **✅**
+- `INVARIANT PHASE6-AUTH-0` — `authority_level` immutable after construction: **✅**
+- `INVARIANT PHASE6-HUMAN-0` — no auto-approval path exists: **✅**
+
+**Tests:** `tests/autonomy/test_evolution_loop_amendment.py` (T6-03-01..13)
+
+---
+
+### M6-04 — Federated Roadmap Propagation ✅ shipped (v3.1.0) · PR-PHASE6-03
+
+`runtime/governance/federation/mutation_broker.py` — `propagate_amendment()`
+
+When a federation node's evolution loop generates a roadmap amendment proposal,
+`FederationMutationBroker` propagates it to all peer nodes for independent
+governance review. All-or-nothing propagation with rollback on any peer failure.
+
+**Authority invariants enforced:**
+- `INVARIANT PHASE6-FED-0` — source-node approval is provenance-only; destination
+  nodes evaluate independently and require their own human governor sign-off
+- `INVARIANT PHASE6-STORM-0` — propagation path honours per-node pending-amendment limit
+- `INVARIANT PHASE6-HUMAN-0` — no autonomous merge/sign-off authority introduced
+
+**Acceptance criteria:**
+- `federated_amendment_propagated` ledger event emitted on successful propagation: **✅**
+- Rollback on any peer failure emits `federated_amendment_rollback` event: **✅**
+- `federation_origin` field present in destination lineage chain: **✅**
+- Any peer node can reject without blocking other nodes: **✅**
+- `divergence_count == 0` required before propagation proceeds: **✅**
+
+**Tests:** `tests/governance/federation/test_federated_amendment.py` (≥8 tests)
+
+---
+
+### M6-05 — Autonomous Android Distribution ✅ shipped (v3.1.0) · PR-PHASE6-04
+
+Free public distribution via four parallel zero-cost tracks:
+
+| Track | Status | Channel |
+|-------|--------|---------|
+| 1 | ✅ CI wired | GitHub Releases APK + Obtainium auto-update |
+| 2A | ✅ MR submitted | F-Droid Official (reproducible build, ~1–4 weeks review) |
+| 2B | ✅ Documented | Self-Hosted F-Droid on GitHub Pages |
+| 3 | ✅ CI wired | GitHub Pages PWA (Aponi web shell, installable on Android Chrome) |
+
+**Governance invariant:** Every distributed APK is built by the `android-free-release.yml`
+workflow, which runs the full governance gate (constitutional lint + Android lint) before
+signing. No APK is distributed that has not passed the governance gate.
+
+**Acceptance criteria:**
+- `free-v*` tag triggers full pipeline in < 15 minutes end-to-end
+- GitHub Release includes SHA-256 integrity hash alongside APK asset
+- F-Droid metadata YAML passes `fdroid lint` without errors
+- Obtainium import JSON parses and resolves the correct APK asset filter
+- PWA manifests with `standalone` display mode on Android Chrome
+
+**Launch command (zero cost, immediate public availability):**
+```bash
+git tag free-v3.1.0 && git push origin free-v3.1.0
+```
+
+---
+
+## Phase 6.1 — Complexity, Safety, and Efficiency Simplification Increment
+
+**Status:** 🟡 active · **Lane:** Governance hardening / complexity reduction · **Tooling:** ✅ in main
+
+This increment reduces operational complexity while preserving fail-closed
+governance by introducing explicit simplification budgets and CI-enforced
+contract checks.
+
+**Measurable targets:**
+
+1. **Critical file complexity budgets**
+   - Enforce maximum file-size and module fan-in budgets for critical surfaces:
+     `runtime/constitution.py`, `app/main.py`, `security/cryovant.py`, and
+     `runtime/autonomy/loop.py`.
+2. **Legacy-path reduction**
+   - Establish a reduction target of **70% legacy branch removal/gating**
+     (`baseline=23`, `target_max=6`) with fail-closed no-regression enforcement
+     until the target milestone is reached.
+3. **Unified metrics-schema adoption**
+   - Enforce **100% producer coverage** for `EvolutionMetricsEmitter` in the
+     canonical metrics-producing runtime surfaces.
+4. **Runtime cost controls**
+   - Enforce bounded per-epoch resource caps (`memory<=2048MB`, `cpu<=30s`,
+     `wall<=60s`) and mutation experiment caps (`cycle_budget<=50`,
+     `mutation_quota<=25`).
+
+**CI enforcement:**
+
+- `python scripts/validate_simplification_targets.py` is required in CI and
+  fails closed on complexity drift, legacy-path regression, metrics-schema
+  contract drift, or runtime-cost cap regression.
+- Simplification contract and roadmap changes are treated as governance-impact
+  and audited under critical-tier CI semantics.
+
+---
+
+## Phase 0 Track A — Security Hardening (complete)
+
+**Status:** ✅ complete · **Closed:** 2026-03-06
+
+All Phase 0 Track A audit findings resolved. The platform is now hardened to InnovativeAI production standards with fail-closed boot validation, deterministic entropy, SPDX compliance, and unified CI gating.
+
+| PR | Finding | Description | Closed |
+|---|---|---|---|
+| PR-CI-01 | H-01 | Unified Python version pin to `3.11.9` across all CI workflows | ✅ 2026-03-06 |
+| PR-CI-02 | H-08 | SPDX license header enforcement wired always-on in CI | ✅ 2026-03-06 |
+| PR-LINT-01 | H-05 | Determinism lint extended to `adaad/orchestrator/` | ✅ |
+| PR-HARDEN-01 | C-01, H-02 | Boot env validation + signing key assertion (fail-closed) | ✅ |
+| PR-SECURITY-01 | C-03 | Federation key pinning registry | ✅ |
+| PR-PERF-01 | C-04 | Streaming lineage ledger verify path | ✅ |
+| PR-OPS-01 | H-07, M-02 | Snapshot atomicity + sequence ordering | ✅ |
+| PR-DOCS-01 | C-03 | Federation key registry governance doc | ✅ |
+
+**Next gate:**  tag → ADAAD-7 (PR-7-01..PR-7-05).
+
+---
+
+## Measurement targets
+
+| Milestone | Metric | Target |
+|-----------|--------|--------|
+| Phase 3 activation | `prediction_accuracy` | > 0.60 by epoch 20 |
+| Phase 3 activation | Acceptance rate | 0.20–0.60 stable |
+| Phase 4 semantic diff | Scoring determinism | 100% identical on identical AST |
+| Phase 5 federation | Cross-repo divergence | 0 divergences per federated epoch ✅ |
+| Phase 6 roadmap self-amendment | ArchitectAgent proposal governed | Human sign-off recorded in ledger |
+| All phases | Evidence matrix | 100% Complete before promotion |
+| All phases | Replay proofs | 0 divergences in CI |
+
+---
+
+## What will not be built
+
+To maintain constitutional clarity:
+
+- **No autonomous promotion** — The pipeline never promotes a mutation to production without human sign-off. GovernanceGate cannot be delegated.
+- **No non-deterministic entropy** in governance decisions — Randomness is only allowed in agent proposals (seeded from epoch_id), never in scoring or gate evaluation.
+- **No retroactive evidence** — Evidence cannot be added after a release is tagged.
+- **No silent failures** — Every pipeline halt produces a named failure mode in the evidence ledger.
+
+---
+
+*This roadmap is governed by `docs/CONSTITUTION.md` and `docs/governance/ARCHITECT_SPEC_v2.0.0.md`. Amendments require ArchitectAgent approval and a CHANGELOG entry.*

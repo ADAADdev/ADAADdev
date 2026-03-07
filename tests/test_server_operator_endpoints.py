@@ -1,0 +1,324 @@
+# SPDX-License-Identifier: Apache-2.0
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from fastapi.testclient import TestClient
+
+import server
+
+
+class _FakeLedger:
+    def read_all(self):
+        return [
+            {
+                "type": "MutationBundleEvent",
+                "ts": "2026-01-01T00:00:00Z",
+                "payload": {
+                    "epoch_id": "epoch-1",
+                    "bundle_id": "mut-1",
+                    "impact": 0.9,
+                    "risk_tier": "low",
+                    "applied": True,
+                },
+            }
+        ]
+
+    def list_epoch_ids(self):
+        return ["epoch-1"]
+
+    def read_epoch(self, epoch_id: str):
+        return [
+            {
+                "type": "EpochStartEvent",
+                "ts": "2026-01-01T00:00:00Z",
+                "payload": {"epoch_id": epoch_id},
+            },
+            {
+                "type": "MutationBundleEvent",
+                "ts": "2026-01-01T00:01:00Z",
+                "payload": {"epoch_id": epoch_id, "bundle_id": "mut-1", "impact": 0.9},
+            },
+        ]
+
+    def get_expected_epoch_digest(self, epoch_id: str):
+        return "sha256:" + "1" * 64
+
+    def compute_incremental_epoch_digest(self, epoch_id: str):
+        return "sha256:" + "2" * 64
+
+
+def test_operator_mutations_endpoint_schema(monkeypatch) -> None:
+    monkeypatch.setattr(server, "LineageLedgerV2", _FakeLedger)
+
+    with TestClient(server.app) as client:
+        response = client.get("/api/mutations")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert isinstance(payload, list)
+    assert payload
+    server.MutationView.model_validate(payload[0])
+
+
+def test_operator_epochs_endpoint_schema(monkeypatch) -> None:
+    monkeypatch.setattr(server, "LineageLedgerV2", _FakeLedger)
+
+    with TestClient(server.app) as client:
+        response = client.get("/api/epochs")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert isinstance(payload, list)
+    assert payload
+    server.EpochView.model_validate(payload[0])
+
+
+def test_constitution_status_endpoint_schema(monkeypatch) -> None:
+    monkeypatch.setattr(server.constitution, "CONSTITUTION_VERSION", "0.2.0")
+    monkeypatch.setattr(server.constitution, "POLICY_HASH", "abc123")
+    monkeypatch.setattr(server.constitution, "boot_sanity_check", lambda: {"ok": True})
+
+    with TestClient(server.app) as client:
+        response = client.get("/api/constitution/status")
+
+    assert response.status_code == 200
+    server.ConstitutionStatus.model_validate(response.json())
+
+
+@dataclass(frozen=True)
+class _Decision:
+    strategy: object
+    proposal: object
+    critique: object
+
+    @property
+    def outcome(self) -> str:
+        return "execute"
+
+
+def test_system_intelligence_endpoint_schema(monkeypatch) -> None:
+    @dataclass(frozen=True)
+    class _Part:
+        value: str
+
+    class _Router:
+        def route(self, _context):
+            return _Decision(strategy=_Part("strategy"), proposal=_Part("proposal"), critique=_Part("critique"))
+
+    monkeypatch.setattr(server, "rolling_determinism_score", lambda window=100: {"rolling_score": 1.0, "sample_size": 1})
+    monkeypatch.setattr(server, "mutation_rate_snapshot", lambda window_sec=3600: {"rate_per_hour": 1.0, "count": 1})
+    monkeypatch.setattr(server, "IntelligenceRouter", _Router)
+
+    with TestClient(server.app) as client:
+        response = client.get("/api/system/intelligence")
+
+    assert response.status_code == 200
+    server.SystemIntelligenceView.model_validate(response.json())
+
+
+def test_post_proposal_delegates_to_mcp_validation_and_queue(monkeypatch) -> None:
+    class _Request:
+        authority_level = "governor-review"
+
+    observed: dict[str, object] = {}
+
+    def _fake_validate(payload):
+        observed["payload"] = payload
+        return _Request(), {"passed": True, "verdicts": []}
+
+    def _fake_append(*, proposal_id: str, request):
+        observed["proposal_id"] = proposal_id
+        observed["request"] = request
+        return {"hash": "queuehash"}
+
+    class _Provider:
+        def next_id(self, *, label: str, length: int):
+            observed["label"] = label
+            observed["length"] = length
+            return "proposal-123"
+
+    monkeypatch.setattr(server, "validate_proposal", _fake_validate)
+    monkeypatch.setattr(server, "append_proposal", _fake_append)
+    monkeypatch.setattr(server, "default_provider", lambda: _Provider())
+
+    with TestClient(server.app) as client:
+        response = client.post("/api/mutations/proposals", json={"intent": "optimize"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    server.ProposalResponse.model_validate(payload)
+    assert observed["payload"] == {"intent": "optimize"}
+    assert observed["proposal_id"] == "proposal-123"
+
+
+def test_mock_endpoints_disabled_by_default() -> None:
+    with TestClient(server.app) as client:
+        response = client.get("/api/status")
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "mock_endpoints_disabled"}
+
+
+def test_api_health_includes_version_and_runtime_profile() -> None:
+    with TestClient(server.app) as client:
+        response = client.get("/api/health")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert isinstance(payload.get("version"), str)
+    runtime_profile = payload.get("runtime_profile")
+    assert isinstance(runtime_profile, dict)
+    assert "present" in runtime_profile
+
+
+def test_post_proposal_alias_uses_same_handler(monkeypatch) -> None:
+    class _Request:
+        authority_level = "governor-review"
+
+    def _fake_validate(payload):
+        return _Request(), {"passed": True, "verdicts": []}
+
+    def _fake_append(*, proposal_id: str, request):
+        return {"hash": "queuehash"}
+
+    class _Provider:
+        def next_id(self, *, label: str, length: int):
+            return "proposal-999"
+
+    monkeypatch.setattr(server, "validate_proposal", _fake_validate)
+    monkeypatch.setattr(server, "append_proposal", _fake_append)
+    monkeypatch.setattr(server, "default_provider", lambda: _Provider())
+
+    with TestClient(server.app) as client:
+        response = client.post("/mutation/propose", json={"intent": "optimize"})
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["proposal_id"] == "proposal-999"
+    assert payload["ok"] is True
+
+
+def test_get_lint_preview_returns_bridge_output(monkeypatch) -> None:
+    observed: dict[str, object] = {}
+
+    class _Bridge:
+        def analyze(self, payload):
+            observed["payload"] = payload
+            return {"preview_authoritative": False, "annotations": [], "gate": "queue_append_constitutional_evaluation", "throttle": False}
+
+    monkeypatch.setattr(server, "MutationLintingBridge", _Bridge)
+
+    with TestClient(server.app) as client:
+        response = client.get(
+            "/api/lint/preview",
+            params={
+                "agent_id": "agent.test",
+                "target_path": "app/example.py",
+                "python_content": "print('ok')",
+                "metadata": '{"change_reason":"test"}',
+            },
+        )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["preview_authoritative"] is False
+    assert observed["payload"]["agent_id"] == "agent.test"
+
+
+def test_post_proposal_emits_aponi_editor_submission_event(monkeypatch) -> None:
+    class _Request:
+        authority_level = "governor-review"
+
+    observed: dict[str, object] = {}
+
+    def _fake_validate(payload):
+        observed["payload"] = payload
+        return _Request(), {"passed": True, "verdicts": []}
+
+    def _fake_append(*, proposal_id: str, request):
+        observed["proposal_id"] = proposal_id
+        observed["request"] = request
+        return {"hash": "queuehash"}
+
+    class _Provider:
+        def next_id(self, *, label: str, length: int):
+            return "proposal-123"
+
+        def format_utc(self, fmt: str):
+            return "2026-01-01T00:00:00Z"
+
+    metric_calls: list[dict[str, object]] = []
+    journal_calls: list[dict[str, object]] = []
+
+    monkeypatch.setattr(server, "validate_proposal", _fake_validate)
+    monkeypatch.setattr(server, "append_proposal", _fake_append)
+    monkeypatch.setattr(server, "default_provider", lambda: _Provider())
+    monkeypatch.setattr(server.metrics, "log", lambda **kwargs: metric_calls.append(kwargs))
+    monkeypatch.setattr(server.journal, "append_tx", lambda *, tx_type, payload, tx_id=None: journal_calls.append({"tx_type": tx_type, "payload": payload, "tx_id": tx_id}))
+
+    headers = {
+        "X-Aponi-Session-Id": "session-1",
+        "X-Aponi-Submission-Origin": "editor_ui",
+        "X-Aponi-Actor-Id": "operator-42",
+        "X-Aponi-Actor-Role": "editor",
+    }
+
+    with TestClient(server.app) as client:
+        response = client.post("/api/mutations/proposals", json={"intent": "optimize"}, headers=headers)
+
+    assert response.status_code == 200
+    assert metric_calls
+    assert journal_calls
+
+    metric_event = metric_calls[-1]
+    assert metric_event["event_type"] == "aponi_editor_proposal_submitted.v1"
+    event_payload = metric_event["payload"]
+    assert event_payload["proposal_id"] == "proposal-123"
+    assert event_payload["session_id"] == "session-1"
+    assert event_payload["actor_context"] == {
+        "actor_id": "operator-42",
+        "actor_role": "editor",
+        "authn_scheme": "unspecified",
+    }
+    assert event_payload["endpoint_path"] == "/api/mutations/proposals"
+    assert event_payload["timestamp"] == "2026-01-01T00:00:00Z"
+    assert "intent" not in event_payload
+
+    journal_event = journal_calls[-1]
+    assert journal_event["tx_type"] == "aponi_editor_proposal_submitted.v1"
+    assert journal_event["payload"] == event_payload
+
+
+def test_post_proposal_skips_aponi_editor_event_without_editor_context(monkeypatch) -> None:
+    class _Request:
+        authority_level = "governor-review"
+
+    def _fake_validate(payload):
+        return _Request(), {"passed": True, "verdicts": []}
+
+    def _fake_append(*, proposal_id: str, request):
+        return {"hash": "queuehash"}
+
+    class _Provider:
+        def next_id(self, *, label: str, length: int):
+            return "proposal-123"
+
+        def format_utc(self, fmt: str):
+            return "2026-01-01T00:00:00Z"
+
+    metric_calls: list[dict[str, object]] = []
+    journal_calls: list[dict[str, object]] = []
+
+    monkeypatch.setattr(server, "validate_proposal", _fake_validate)
+    monkeypatch.setattr(server, "append_proposal", _fake_append)
+    monkeypatch.setattr(server, "default_provider", lambda: _Provider())
+    monkeypatch.setattr(server.metrics, "log", lambda **kwargs: metric_calls.append(kwargs))
+    monkeypatch.setattr(server.journal, "append_tx", lambda *, tx_type, payload, tx_id=None: journal_calls.append({"tx_type": tx_type, "payload": payload, "tx_id": tx_id}))
+
+    with TestClient(server.app) as client:
+        response = client.post("/api/mutations/proposals", json={"intent": "optimize"})
+
+    assert response.status_code == 200
+    assert metric_calls == []
+    assert journal_calls == []

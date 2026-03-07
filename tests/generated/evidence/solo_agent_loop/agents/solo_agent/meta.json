@@ -1,0 +1,12 @@
+{
+  "dream_scope": {
+    "allow": ["filesystem:workspace"],
+    "deny": ["network", "host:mutation"]
+  },
+  "id": "solo_agent",
+  "resource_envelope": {
+    "cpu_quota": 1,
+    "memory_mb": 256,
+    "profile": "sandbox"
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "schema_version": "governance_policy_artifact.v1",
+  "payload": {
+    "schema_version": "governance_policy_v1",
+    "model": {
+      "name": "governance_health",
+      "version": "v1.0.0"
+    },
+    "determinism_window": 200,
+    "mutation_rate_window_sec": 3600,
+    "state_backend": "json",
+    "thresholds": {
+      "determinism_pass": 0.98,
+      "determinism_warn": 0.9
+    },
+    "risk": {
+      "instability_weights": {
+        "semantic_drift": 0.35,
+        "replay_failure": 0.25,
+        "escalation": 0.2,
+        "determinism_drift": 0.2
+      },
+      "drift_class_weights": {
+        "config_drift": 0.8,
+        "governance_drift": 1.4,
+        "trait_drift": 1.0,
+        "runtime_artifact_drift": 1.1,
+        "uncategorized_drift": 0.9
+      },
+      "velocity_spike_threshold": 0.2,
+      "wilson_z_95": 1.96,
+      "alerts_thresholds": {
+        "instability_critical": 0.7,
+        "instability_warning": 0.5,
+        "replay_failure_warning": 0.05,
+        "velocity_spike": true
+      }
+    }
+  },
+  "signer": {
+    "key_id": "policy-signer-prod-1",
+    "algorithm": "hmac-sha256",
+    "trusted_key_ids": []
+  },
+  "signature": "sha256:5de21d3e8dd9087eaece4250aad5ae01c215d8df019f8cc2be1ec58d917fb240",
+  "previous_artifact_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "effective_epoch": 0
+}
