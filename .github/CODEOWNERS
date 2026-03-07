@@ -1,0 +1,21 @@
+# ADAAD CODEOWNERS — Innovative AI LLC
+# All patterns require review from designated owners before merge to main.
+
+# Global ownership — all files
+*                               @ADAADdev
+
+# Governance & policy — requires IP Review
+/governance/                    @ADAADdev
+/LICENSE                        @ADAADdev
+/NOTICE                         @ADAADdev
+/SECURITY.md                    @ADAADdev
+
+# Agent roles & scopes — requires secondary review
+/agents/roles/                  @ADAADdev
+/agents/sandbox/                @ADAADdev
+
+# CI/CD pipeline — requires infra review
+/.github/workflows/             @ADAADdev
+
+# Infrastructure & KMS
+/infra/                         @ADAADdev

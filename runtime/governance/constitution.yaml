@@ -1,0 +1,170 @@
+{
+  "policy_version": "0.3.0",
+  "version": "0.3.0",
+  "tiers": {
+    "PRODUCTION": 0,
+    "STABLE": 1,
+    "SANDBOX": 2
+  },
+  "severities": [
+    "blocking",
+    "warning",
+    "advisory"
+  ],
+  "immutability_constraints": {
+    "frozen_top_level_keys": [
+      "tiers",
+      "severities",
+      "immutability_constraints.required_rule_keys"
+    ],
+    "required_rule_keys": [
+      "name",
+      "enabled",
+      "severity",
+      "tier_overrides",
+      "reason",
+      "validator"
+    ]
+  },
+  "rules": [
+    {
+      "name": "single_file_scope",
+      "enabled": true,
+      "severity": "blocking",
+      "tier_overrides": {
+        "SANDBOX": "warning"
+      },
+      "reason": "Android memory constraints; reduces blast radius",
+      "validator": "single_file_scope"
+    },
+    {
+      "name": "ast_validity",
+      "enabled": true,
+      "severity": "blocking",
+      "tier_overrides": {},
+      "reason": "Prevent syntax errors from breaking runtime",
+      "validator": "ast_validity"
+    },
+    {
+      "name": "import_smoke_test",
+      "enabled": true,
+      "severity": "warning",
+      "tier_overrides": {
+        "PRODUCTION": "blocking"
+      },
+      "reason": "Catch import errors before execution",
+      "validator": "import_smoke_test"
+    },
+    {
+      "name": "no_banned_tokens",
+      "enabled": true,
+      "severity": "blocking",
+      "tier_overrides": {},
+      "reason": "Security: block eval, exec, os.system",
+      "validator": "no_banned_tokens"
+    },
+    {
+      "name": "signature_required",
+      "enabled": true,
+      "severity": "blocking",
+      "tier_overrides": {
+        "SANDBOX": "warning"
+      },
+      "reason": "Cryptographic lineage enforcement",
+      "validator": "signature_required"
+    },
+    {
+      "name": "max_complexity_delta",
+      "enabled": true,
+      "severity": "warning",
+      "tier_overrides": {},
+      "reason": "Prevent complexity explosions",
+      "validator": "max_complexity_delta"
+    },
+    {
+      "name": "test_coverage_maintained",
+      "enabled": true,
+      "severity": "warning",
+      "tier_overrides": {},
+      "reason": "Ensure mutations don't reduce test coverage",
+      "validator": "test_coverage_maintained"
+    },
+    {
+      "name": "max_mutation_rate",
+      "enabled": true,
+      "severity": "warning",
+      "tier_overrides": {
+        "PRODUCTION": "blocking",
+        "SANDBOX": "advisory"
+      },
+      "reason": "Prevent runaway mutation loops",
+      "validator": "max_mutation_rate"
+    },
+    {
+      "name": "lineage_continuity",
+      "enabled": true,
+      "severity": "blocking",
+      "tier_overrides": {},
+      "reason": "Every mutation must trace to certified ancestor",
+      "validator": "lineage_continuity"
+    },
+    {
+      "name": "resource_bounds",
+      "enabled": true,
+      "severity": "blocking",
+      "tier_overrides": {},
+      "reason": "Mutation cannot exceed memory/CPU/time budgets",
+      "validator": "resource_bounds"
+    },
+    {
+      "name": "entropy_budget_limit",
+      "enabled": true,
+      "severity": "warning",
+      "tier_overrides": {
+        "PRODUCTION": "blocking"
+      },
+      "reason": "Prevent entropy budget overruns per mutation",
+      "validator": "entropy_budget_limit"
+    },
+    {
+      "name": "deployment_authority_tier",
+      "enabled": true,
+      "severity": "advisory",
+      "tier_overrides": {},
+      "reason": "Surface deployment authority context for audit and review workflows",
+      "validator": "deployment_authority_tier"
+    },
+    {
+      "name": "revenue_credit_floor",
+      "enabled": true,
+      "severity": "advisory",
+      "tier_overrides": {},
+      "reason": "Track revenue-credit floor posture without gating mutation execution",
+      "validator": "revenue_credit_floor"
+    },
+    {
+      "name": "reviewer_calibration",
+      "enabled": true,
+      "severity": "advisory",
+      "tier_overrides": {},
+      "reason": "Expose reviewer calibration context as governance telemetry",
+      "validator": "reviewer_calibration"
+    }
+  ],
+  "resource_bounds_policy": {
+    "policy_version": "1.0.0",
+    "limits": {
+      "memory_mb": 2048,
+      "cpu_seconds": 30,
+      "wall_seconds": 60
+    },
+    "allow_env_overrides": [
+      "memory_mb",
+      "cpu_seconds",
+      "wall_seconds"
+    ],
+    "strict_telemetry_tiers": [
+      "PRODUCTION"
+    ]
+  }
+}

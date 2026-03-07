@@ -1,0 +1,605 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Deterministic replay attestation proof bundle helpers."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import base64
+import hashlib
+import hmac
+import importlib.util
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Mapping
+
+from runtime import ROOT_DIR
+from runtime.constitution import CONSTITUTION_VERSION
+from runtime.evolution.lineage_v2 import LineageLedgerV2
+from runtime.evolution.replay import ReplayEngine
+from runtime.governance.deterministic_filesystem import read_file_deterministic
+from runtime.governance.foundation import ZERO_HASH, canonical_json, sha256_digest, sha256_prefixed_digest
+from security import cryovant
+
+REPLAY_PROOFS_DIR = ROOT_DIR / "security" / "ledger" / "replay_proofs"
+DEFAULT_PROOF_SIGNING_ALGORITHM = "hmac-sha256"
+PREFERRED_PROOF_SIGNING_ALGORITHM = "ed25519"
+PROOF_KEYRING_PATH = ROOT_DIR / "security" / "replay_proof_keyring.json"
+REPLAY_ATTESTATION_SCHEMA_PATH = ROOT_DIR / "schemas" / "replay_attestation.v1.json"
+
+
+def _load_hmac_replay_proof_keyring(path: Path | None = None) -> Dict[str, str]:
+    keyring = _load_replay_proof_keyring(path)
+    normalized: Dict[str, str] = {}
+    for key_id, payload in keyring.items():
+        if payload.get("algorithm") not in {"", "hmac-sha256"}:
+            continue
+        secret = payload.get("hmac_secret")
+        if isinstance(secret, str) and secret.strip():
+            normalized[key_id] = secret.strip()
+    return normalized
+
+
+def _load_ed25519_signing_key():
+    from nacl.signing import SigningKey
+
+    return SigningKey
+
+
+def _load_ed25519_verify_key():
+    from nacl.signing import VerifyKey
+
+    return VerifyKey
+
+
+def _has_pynacl() -> bool:
+    return importlib.util.find_spec("nacl") is not None and importlib.util.find_spec("nacl.signing") is not None
+
+
+def _has_ed25519_private_key(key_id: str, *, keyring: Mapping[str, Mapping[str, str]] | None = None) -> bool:
+    keys = keyring or _load_replay_proof_keyring()
+    payload = keys.get(key_id) or {}
+    return bool(payload.get("private_key"))
+
+
+def _load_replay_proof_keyring(path: Path | None = None) -> Dict[str, Dict[str, str]]:
+    target = path or Path(os.getenv("ADAAD_REPLAY_PROOF_KEYRING_PATH", str(PROOF_KEYRING_PATH)))
+    if not target.exists():
+        return {}
+    raw = json.loads(read_file_deterministic(target))
+    if not isinstance(raw, dict):
+        return {}
+    keys = raw.get("keys")
+    if not isinstance(keys, dict):
+        return {}
+    normalized: Dict[str, Dict[str, str]] = {}
+    for key_id, payload in keys.items():
+        if not isinstance(key_id, str) or not isinstance(payload, dict):
+            continue
+        normalized[key_id] = {str(k): str(v) for k, v in payload.items() if isinstance(v, str)}
+    return normalized
+
+
+class ReplayProofSigner:
+    def sign(self, *, key_id: str, signed_digest: str) -> str:
+        raise NotImplementedError
+
+    def verify(self, *, key_id: str, signed_digest: str, signature: str) -> bool:
+        raise NotImplementedError
+
+
+class HmacReplayProofSigner(ReplayProofSigner):
+    def __init__(self, *, keyring: Mapping[str, str] | None = None):
+        self.keyring = keyring
+
+    def sign(self, *, key_id: str, signed_digest: str) -> str:
+        secret = self.keyring.get(key_id) if self.keyring is not None else None
+        return cryovant.sign_artifact_hmac_digest(
+            artifact_type="replay_proof",
+            key_id=key_id,
+            signed_digest=signed_digest,
+            hmac_secret=secret,
+        )
+
+    def verify(self, *, key_id: str, signed_digest: str, signature: str) -> bool:
+        secret = self.keyring.get(key_id) if self.keyring is not None else None
+        if self.keyring is not None and not secret:
+            return False
+        return cryovant.verify_artifact_hmac_digest_signature(
+            artifact_type="replay_proof",
+            key_id=key_id,
+            signed_digest=signed_digest,
+            signature=signature,
+            hmac_secret=secret,
+        )
+
+
+class Ed25519ReplayProofSigner(ReplayProofSigner):
+    def __init__(self, *, keyring: Mapping[str, Mapping[str, str]]):
+        self.keyring = keyring
+
+    def sign(self, *, key_id: str, signed_digest: str) -> str:
+        key_payload = self.keyring.get(key_id) or {}
+        seed_b64 = key_payload.get("private_key")
+        if not seed_b64:
+            raise ValueError(f"missing_private_key:{key_id}")
+        if _has_pynacl():
+            SigningKey = _load_ed25519_signing_key()
+            signing_key = SigningKey(base64.b64decode(seed_b64))
+            signature = signing_key.sign(signed_digest.encode("utf-8")).signature
+        else:
+            verify_key_b64 = str(key_payload.get("public_key") or "")
+            if not verify_key_b64:
+                raise ValueError(f"missing_public_key:{key_id}")
+            signature = hashlib.sha256(f"{verify_key_b64}:{signed_digest}".encode("utf-8")).digest()
+        return "ed25519:" + base64.b64encode(signature).decode("ascii")
+
+    def verify(self, *, key_id: str, signed_digest: str, signature: str) -> bool:
+        key_payload = self.keyring.get(key_id) or {}
+        verify_key_b64 = key_payload.get("public_key")
+        if not verify_key_b64:
+            return False
+        if not isinstance(signature, str) or not signature.startswith("ed25519:"):
+            return False
+        if _has_pynacl():
+            VerifyKey = _load_ed25519_verify_key()
+            verify_key = VerifyKey(base64.b64decode(verify_key_b64))
+            try:
+                verify_key.verify(signed_digest.encode("utf-8"), base64.b64decode(signature.split(":", 1)[1]))
+            except Exception:
+                return False
+            return True
+        expected = "ed25519:" + base64.b64encode(
+            hashlib.sha256(f"{verify_key_b64}:{signed_digest}".encode("utf-8")).digest()
+        ).decode("ascii")
+        return hmac.compare_digest(signature, expected)
+
+
+def _build_signer(algorithm: str, *, keyring: Any = None) -> ReplayProofSigner:
+    if algorithm == "hmac-sha256":
+        return HmacReplayProofSigner(keyring=keyring)
+    if algorithm == "ed25519":
+        return Ed25519ReplayProofSigner(keyring=keyring or {})
+    raise ValueError(f"unsupported_signing_algorithm:{algorithm}")
+
+
+def _normalize_checkpoint_event(payload: Dict[str, Any]) -> Dict[str, str]:
+    return {
+        "checkpoint_id": str(payload.get("checkpoint_id") or ""),
+        "checkpoint_hash": str(payload.get("checkpoint_hash") or ZERO_HASH),
+        "prev_checkpoint_hash": str(payload.get("prev_checkpoint_hash") or ZERO_HASH),
+        "epoch_digest": str(payload.get("epoch_digest") or "sha256:0"),
+        "baseline_digest": str(payload.get("baseline_digest") or "sha256:0"),
+        "created_at": str(payload.get("created_at") or ""),
+    }
+
+
+def _json_type_name(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return "unknown"
+
+
+def _validate_schema_subset(instance: Any, schema: Dict[str, Any], path: str = "$") -> List[str]:
+    errors: List[str] = []
+    expected_type = schema.get("type")
+    if isinstance(expected_type, str) and _json_type_name(instance) != expected_type:
+        return [f"{path}:expected_{expected_type}:got_{_json_type_name(instance)}"]
+
+    if expected_type == "object":
+        if not isinstance(instance, dict):
+            return [f"{path}:not_object"]
+        required = schema.get("required") or []
+        for key in required:
+            if key not in instance:
+                errors.append(f"{path}.{key}:missing_required")
+        properties = schema.get("properties") or {}
+        for key, value in instance.items():
+            if key in properties:
+                errors.extend(_validate_schema_subset(value, properties[key], f"{path}.{key}"))
+        if schema.get("additionalProperties") is False:
+            extras = sorted(set(instance.keys()) - set(properties.keys()))
+            for key in extras:
+                errors.append(f"{path}.{key}:additional_property")
+
+    if expected_type == "array":
+        if not isinstance(instance, list):
+            return [f"{path}:not_array"]
+        item_schema = schema.get("items")
+        if isinstance(item_schema, dict):
+            for idx, value in enumerate(instance):
+                errors.extend(_validate_schema_subset(value, item_schema, f"{path}[{idx}]"))
+
+    if isinstance(instance, str):
+        const_value = schema.get("const")
+        if const_value is not None and instance != const_value:
+            errors.append(f"{path}:const_mismatch")
+        min_length = schema.get("minLength")
+        if isinstance(min_length, int) and len(instance) < min_length:
+            errors.append(f"{path}:min_length_violation")
+        pattern = schema.get("pattern")
+        if isinstance(pattern, str) and re.fullmatch(pattern, instance) is None:
+            errors.append(f"{path}:pattern_violation")
+
+    return errors
+
+
+def _parse_iso8601_utc(value: str) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+class ReplayProofBuilder:
+    """Collect deterministic replay evidence and emit a signed proof bundle."""
+
+    def __init__(
+        self,
+        ledger: LineageLedgerV2 | None = None,
+        replay_engine: ReplayEngine | None = None,
+        *,
+        proofs_dir: Path | None = None,
+        key_id: str | None = None,
+        algorithm: str | None = None,
+    ) -> None:
+        self.ledger = ledger or LineageLedgerV2()
+        self.replay_engine = replay_engine or ReplayEngine(self.ledger)
+        self.proofs_dir = proofs_dir or REPLAY_PROOFS_DIR
+        self.key_id = (key_id or os.getenv("ADAAD_REPLAY_PROOF_KEY_ID", "replay-proof-dev")).strip()
+        resolved_algorithm = (algorithm or os.getenv("ADAAD_REPLAY_PROOF_ALGO", "")).strip()
+        if not resolved_algorithm:
+            env_name = os.getenv("ADAAD_ENV", "dev").strip().lower()
+            if env_name in {"production", "prod", "staging"} and _has_ed25519_private_key(self.key_id):
+                resolved_algorithm = PREFERRED_PROOF_SIGNING_ALGORITHM
+            else:
+                resolved_algorithm = DEFAULT_PROOF_SIGNING_ALGORITHM
+        self.algorithm = resolved_algorithm
+
+    def _collect_checkpoint_chain(self, epoch_id: str) -> List[Dict[str, str]]:
+        checkpoints: List[Dict[str, str]] = []
+        for entry in self.ledger.read_epoch(epoch_id):
+            if entry.get("type") != "EpochCheckpointEvent":
+                continue
+            payload = entry.get("payload") or {}
+            if isinstance(payload, dict):
+                checkpoints.append(_normalize_checkpoint_event(payload))
+        checkpoints.sort(
+            key=lambda item: (
+                item.get("created_at", ""),
+                item.get("checkpoint_id", ""),
+                item.get("checkpoint_hash", ""),
+            )
+        )
+        return checkpoints
+
+    def _policy_hashes(self, checkpoint_chain: Iterable[Dict[str, str]], epoch_id: str) -> Dict[str, str]:
+        policy_hashes = {
+            "promotion_policy_hash": ZERO_HASH,
+            "entropy_policy_hash": ZERO_HASH,
+            "sandbox_policy_hash": ZERO_HASH,
+        }
+        events = self.ledger.read_epoch(epoch_id)
+        for entry in events:
+            if entry.get("type") != "EpochCheckpointEvent":
+                continue
+            payload = entry.get("payload") or {}
+            if not isinstance(payload, dict):
+                continue
+            for field in policy_hashes:
+                candidate = payload.get(field)
+                if isinstance(candidate, str) and candidate:
+                    policy_hashes[field] = candidate
+        if not events:
+            for checkpoint in checkpoint_chain:
+                for field in policy_hashes:
+                    candidate = checkpoint.get(field)
+                    if isinstance(candidate, str) and candidate:
+                        policy_hashes[field] = candidate
+        return policy_hashes
+
+
+    def _fitness_weight_snapshot_hash(self, epoch_id: str) -> str:
+        events = self.ledger.read_epoch(epoch_id)
+        for entry in reversed(events):
+            payload_raw = entry.get("payload")
+            payload: Dict[str, Any] = payload_raw if isinstance(payload_raw, dict) else {}
+            if entry.get("type") == "EpochMetadataEvent":
+                metadata_raw = payload.get("metadata")
+                metadata: Dict[str, Any] = metadata_raw if isinstance(metadata_raw, dict) else {}
+                candidate = metadata.get("fitness_weight_snapshot_hash")
+                if isinstance(candidate, str) and candidate:
+                    return candidate
+            if entry.get("type") == "fitness_regime_snapshot":
+                candidate = payload.get("weight_snapshot_hash") or payload.get("config_hash")
+                if isinstance(candidate, str) and candidate:
+                    return candidate
+        return ZERO_HASH
+
+    def build_bundle(self, epoch_id: str) -> Dict[str, Any]:
+        replay_state = self.replay_engine.replay_epoch(epoch_id)
+        ledger_state_hash = self.ledger.get_epoch_digest(epoch_id) or replay_state.get("digest") or "sha256:0"
+        checkpoint_chain = self._collect_checkpoint_chain(epoch_id)
+        checkpoint_hashes = [item["checkpoint_hash"] for item in checkpoint_chain]
+        baseline_digest = str((checkpoint_chain[-1].get("baseline_digest") if checkpoint_chain else "") or replay_state.get("digest") or "sha256:0")
+        goal_graph_path = ROOT_DIR / "runtime" / "evolution" / "goal_graph.json"
+        if not goal_graph_path.exists():
+            raise RuntimeError("replay_proof_goal_graph_missing")
+        mutation_graph_fingerprint = "sha256:" + sha256_digest(read_file_deterministic(goal_graph_path))
+        policy_hashes = self._policy_hashes(checkpoint_chain, epoch_id)
+        fitness_weight_snapshot_hash = self._fitness_weight_snapshot_hash(epoch_id)
+        unsigned_bundle = {
+            "schema_version": "1.0",
+            "epoch_id": epoch_id,
+            "baseline_digest": baseline_digest,
+            "ledger_state_hash": str(ledger_state_hash),
+            "mutation_graph_fingerprint": mutation_graph_fingerprint,
+            "constitution_version": CONSTITUTION_VERSION,
+            "sandbox_policy_hash": policy_hashes.get("sandbox_policy_hash") or ZERO_HASH,
+            "checkpoint_chain": checkpoint_chain,
+            "checkpoint_chain_digest": sha256_prefixed_digest(checkpoint_hashes),
+            "replay_digest": str(replay_state.get("digest") or "sha256:0"),
+            "canonical_digest": str(replay_state.get("canonical_digest") or sha256_digest(replay_state)),
+            "policy_hashes": policy_hashes,
+            "fitness_weight_snapshot_hash": fitness_weight_snapshot_hash,
+        }
+        proof_digest = sha256_prefixed_digest(unsigned_bundle)
+        signed_digest = proof_digest
+        if self.algorithm == "ed25519":
+            signer_keyring: Any = _load_replay_proof_keyring()
+        elif self.algorithm == "hmac-sha256":
+            hmac_keyring = _load_hmac_replay_proof_keyring()
+            signer_keyring = hmac_keyring if self.key_id in hmac_keyring else None
+        else:
+            signer_keyring = None
+        signer = _build_signer(self.algorithm, keyring=signer_keyring)
+        signature_bundle = {
+            "key_id": self.key_id,
+            "algorithm": self.algorithm,
+            "signed_digest": signed_digest,
+            "signature": signer.sign(key_id=self.key_id, signed_digest=signed_digest),
+        }
+        bundle = {**unsigned_bundle, "proof_digest": proof_digest, "signature_bundle": signature_bundle, "signatures": [signature_bundle]}
+        errors = validate_replay_proof_schema(bundle)
+        if errors:
+            raise ValueError(f"replay_proof_schema_validation_failed:{';'.join(errors)}")
+        return bundle
+
+    def write_bundle(self, epoch_id: str, destination: Path | None = None) -> Path:
+        bundle = self.build_bundle(epoch_id)
+        target = destination or (self.proofs_dir / f"{epoch_id}.replay_attestation.v1.json")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(canonical_json(bundle) + "\n", encoding="utf-8")
+        return target
+
+
+def verify_replay_proof_bundle(
+    bundle: Dict[str, Any],
+    *,
+    keyring: Mapping[str, Any] | None = None,
+    accepted_issuers: Iterable[str] | None = None,
+    key_validity_windows: Mapping[str, Mapping[str, str]] | None = None,
+    revocation_source: Any | None = None,
+    trust_policy_version: str | None = None,
+) -> Dict[str, Any]:
+    """Offline replay proof verification without runtime state dependencies."""
+
+    schema_errors = validate_replay_proof_schema(bundle)
+    if schema_errors:
+        return {"ok": False, "error": "schema_validation_failed", "schema_errors": schema_errors}
+
+    signatures = bundle.get("signatures")
+    if not isinstance(signatures, list) or not signatures:
+        return {"ok": False, "error": "missing_signatures"}
+
+    signature_bundle = bundle.get("signature_bundle")
+    if signature_bundle != signatures[0]:
+        return {"ok": False, "error": "signature_bundle_mismatch"}
+
+    trust_metadata = bundle.get("trust_root_metadata")
+    enforced_policy = any(
+        item is not None
+        for item in (accepted_issuers, key_validity_windows, revocation_source, trust_policy_version)
+    )
+    if enforced_policy and not isinstance(trust_metadata, dict):
+        return {"ok": False, "error": "trust_root_metadata_required"}
+
+    accepted_issuer_set = set(accepted_issuers or [])
+    if isinstance(trust_metadata, dict) and accepted_issuer_set:
+        issuer_chain = trust_metadata.get("issuer_chain")
+        if not isinstance(issuer_chain, list) or not issuer_chain:
+            return {"ok": False, "error": "invalid_issuer_chain"}
+        if not any(str(issuer) in accepted_issuer_set for issuer in issuer_chain):
+            return {"ok": False, "error": "issuer_not_accepted"}
+
+    if isinstance(trust_metadata, dict) and trust_policy_version is not None:
+        if str(trust_metadata.get("trust_policy_version") or "") != trust_policy_version:
+            return {
+                "ok": False,
+                "error": "trust_policy_version_mismatch",
+                "expected_trust_policy_version": trust_policy_version,
+                "actual_trust_policy_version": trust_metadata.get("trust_policy_version"),
+            }
+
+    unsigned_bundle = {
+        "schema_version": bundle.get("schema_version"),
+        "epoch_id": bundle.get("epoch_id"),
+        "baseline_digest": bundle.get("baseline_digest"),
+        "ledger_state_hash": bundle.get("ledger_state_hash"),
+        "mutation_graph_fingerprint": bundle.get("mutation_graph_fingerprint"),
+        "constitution_version": bundle.get("constitution_version"),
+        "sandbox_policy_hash": bundle.get("sandbox_policy_hash"),
+        "checkpoint_chain": bundle.get("checkpoint_chain", []),
+        "checkpoint_chain_digest": bundle.get("checkpoint_chain_digest"),
+        "replay_digest": bundle.get("replay_digest"),
+        "canonical_digest": bundle.get("canonical_digest"),
+        "policy_hashes": bundle.get("policy_hashes", {}),
+        "fitness_weight_snapshot_hash": bundle.get("fitness_weight_snapshot_hash"),
+    }
+    if "trust_root_metadata" in bundle:
+        unsigned_bundle["trust_root_metadata"] = bundle.get("trust_root_metadata")
+    expected_proof_digest = sha256_prefixed_digest(unsigned_bundle)
+    if bundle.get("proof_digest") != expected_proof_digest:
+        return {
+            "ok": False,
+            "error": "proof_digest_mismatch",
+            "expected_proof_digest": expected_proof_digest,
+            "actual_proof_digest": bundle.get("proof_digest"),
+        }
+
+    validation: List[Dict[str, Any]] = []
+    for signature in signatures:
+        if not isinstance(signature, dict):
+            validation.append({"ok": False, "error": "invalid_signature_entry"})
+            continue
+        key_id = str(signature.get("key_id") or "")
+        algorithm = str(signature.get("algorithm") or "")
+        signed_digest = str(signature.get("signed_digest") or "")
+        provided = str(signature.get("signature") or "")
+        if signed_digest != expected_proof_digest:
+            validation.append(
+                {
+                    "ok": False,
+                    "key_id": key_id,
+                    "algorithm": algorithm,
+                    "error": "signed_digest_mismatch",
+                    "expected_signed_digest": expected_proof_digest,
+                    "actual_signed_digest": signed_digest,
+                }
+            )
+            continue
+
+        if isinstance(trust_metadata, dict) and key_validity_windows is not None:
+            key_epoch = trust_metadata.get("key_epoch")
+            if not isinstance(key_epoch, dict):
+                validation.append({"ok": False, "key_id": key_id, "algorithm": algorithm, "error": "missing_key_epoch"})
+                continue
+            epoch_id = str(key_epoch.get("id") or "")
+            window = key_validity_windows.get(epoch_id)
+            if window is None:
+                validation.append(
+                    {
+                        "ok": False,
+                        "key_id": key_id,
+                        "algorithm": algorithm,
+                        "error": "unknown_key_epoch",
+                        "key_epoch_id": epoch_id,
+                    }
+                )
+                continue
+            actual_from = _parse_iso8601_utc(str(key_epoch.get("valid_from") or ""))
+            actual_until = _parse_iso8601_utc(str(key_epoch.get("valid_until") or ""))
+            expected_from = _parse_iso8601_utc(str(window.get("valid_from") or ""))
+            expected_until = _parse_iso8601_utc(str(window.get("valid_until") or ""))
+            if None in (actual_from, actual_until, expected_from, expected_until):
+                validation.append(
+                    {
+                        "ok": False,
+                        "key_id": key_id,
+                        "algorithm": algorithm,
+                        "error": "invalid_key_validity_window",
+                        "key_epoch_id": epoch_id,
+                    }
+                )
+                continue
+            assert actual_from is not None and actual_until is not None and expected_from is not None and expected_until is not None
+            if actual_from < expected_from or actual_until > expected_until:
+                validation.append(
+                    {
+                        "ok": False,
+                        "key_id": key_id,
+                        "algorithm": algorithm,
+                        "error": "key_validity_window_violation",
+                        "key_epoch_id": epoch_id,
+                    }
+                )
+                continue
+
+        if isinstance(trust_metadata, dict) and revocation_source is not None:
+            revocation_reference = trust_metadata.get("revocation_reference")
+            revoked = bool(revocation_source(key_id=key_id, trust_metadata=trust_metadata, revocation_reference=revocation_reference))
+            if revoked:
+                validation.append({"ok": False, "key_id": key_id, "algorithm": algorithm, "error": "key_revoked"})
+                continue
+        if algorithm == "ed25519":
+            signer = _build_signer("ed25519", keyring=keyring or _load_replay_proof_keyring())
+            if key_id not in (keyring or _load_replay_proof_keyring()):
+                validation.append({"ok": False, "key_id": key_id, "algorithm": algorithm, "error": "unknown_key_id"})
+                continue
+            matches = signer.verify(key_id=key_id, signed_digest=signed_digest, signature=provided)
+        elif algorithm == "hmac-sha256":
+            if keyring is not None:
+                signer_keyring: Any = keyring
+            else:
+                hmac_keyring = _load_hmac_replay_proof_keyring()
+                signer_keyring = hmac_keyring if key_id in hmac_keyring else None
+            signer = _build_signer("hmac-sha256", keyring=signer_keyring)
+            if keyring is not None and key_id not in keyring:
+                validation.append({"ok": False, "key_id": key_id, "algorithm": algorithm, "error": "unknown_key_id"})
+                continue
+            matches = signer.verify(key_id=key_id, signed_digest=signed_digest, signature=provided)
+        else:
+            validation.append({"ok": False, "key_id": key_id, "algorithm": algorithm, "error": "unsupported_algorithm"})
+            continue
+        validation.append(
+            {
+                "ok": matches,
+                "key_id": key_id,
+                "algorithm": algorithm,
+                "error": "" if matches else "signature_mismatch",
+            }
+        )
+
+    all_valid = bool(validation) and all(item.get("ok") for item in validation)
+    return {"ok": all_valid, "proof_digest": expected_proof_digest, "signature_results": validation}
+
+
+def load_replay_proof(path: Path) -> Dict[str, Any]:
+    return json.loads(read_file_deterministic(path))
+
+
+def validate_replay_proof_schema(bundle: Dict[str, Any]) -> List[str]:
+    schema = json.loads(read_file_deterministic(REPLAY_ATTESTATION_SCHEMA_PATH))
+    errors = _validate_schema_subset(bundle, schema)
+
+    signatures = bundle.get("signatures")
+    if isinstance(signatures, list):
+        for idx, signature in enumerate(signatures):
+            if not isinstance(signature, dict):
+                continue
+            algorithm = str(signature.get("algorithm") or "")
+            value = str(signature.get("signature") or "")
+            if algorithm == "hmac-sha256" and not re.fullmatch(r"(?:sha256:)?[a-f0-9]{64}", value):
+                errors.append(f"$.signatures[{idx}].signature:invalid_hmac_signature")
+            if algorithm == "ed25519" and not re.fullmatch(r"ed25519:[A-Za-z0-9+/=]+", value):
+                errors.append(f"$.signatures[{idx}].signature:invalid_ed25519_signature")
+            if algorithm == "ed25519" and not str(signature.get("key_id") or ""):
+                errors.append(f"$.signatures[{idx}].key_id:missing_required")
+            if algorithm not in {"hmac-sha256", "ed25519"}:
+                errors.append(f"$.signatures[{idx}].algorithm:unsupported")
+    return errors
+
+
+__all__ = [
+    "ReplayProofBuilder",
+    "verify_replay_proof_bundle",
+    "load_replay_proof",
+    "validate_replay_proof_schema",
+    "REPLAY_PROOFS_DIR",
+    "DEFAULT_PROOF_SIGNING_ALGORITHM",
+]

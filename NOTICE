@@ -1,0 +1,65 @@
+===============================================================================
+NOTICE — INNOVATIVE AI LLC PROPRIETARY SOFTWARE
+===============================================================================
+
+ADAAD — Autonomous Decision Architecture for Adaptive Deployment
+Operated under the DUSTADAAD Governed Autonomy Environment
+
+Copyright (c) 2024–2026 Innovative AI LLC. All Rights Reserved.
+
+-------------------------------------------------------------------------------
+THIRD-PARTY COMPONENTS
+-------------------------------------------------------------------------------
+
+This Software may incorporate open-source components subject to their
+respective licenses. A complete inventory of third-party components and
+their applicable licenses is maintained at:
+
+  THIRD_PARTY_NOTICES.md
+
+Use of any open-source component within this Software does not grant any
+rights to the proprietary ADAAD architecture, governance framework, agent
+configurations, or any other Innovative AI LLC intellectual property.
+
+-------------------------------------------------------------------------------
+TRADE SECRET NOTICE
+-------------------------------------------------------------------------------
+
+This repository contains trade secrets of Innovative AI LLC, including:
+
+  • ADAAD Autonomy Loop architecture and implementation
+  • DUSTADAAD governance spine and policy framework
+  • Agent role definitions, scopes, and sandbox preflight logic
+  • KMS/HSM signing integration patterns
+  • Forensic bundle and ledger event schemas
+  • CI/CD gating pipeline design
+
+Unauthorized disclosure constitutes misappropriation under applicable
+trade secret law including the Defend Trade Secrets Act (18 U.S.C. § 1836).
+
+-------------------------------------------------------------------------------
+PATENT NOTICE
+-------------------------------------------------------------------------------
+
+One or more patent applications may be pending with respect to technology
+incorporated in this Software. All patent rights are reserved to
+Innovative AI LLC.
+
+-------------------------------------------------------------------------------
+LICENSE TRANSITION NOTE
+-------------------------------------------------------------------------------
+
+This repository was previously distributed under the MIT License.
+The MIT License applies to all copies and forks made prior to 2026-03-07.
+From 2026-03-07 forward, all new contributions are governed by the
+Innovative AI LLC Proprietary Software License (see LICENSE).
+
+-------------------------------------------------------------------------------
+CONTACT
+-------------------------------------------------------------------------------
+
+Innovative AI LLC
+licensing@innovativeai.llc
+https://github.com/ADAADdev
+
+===============================================================================
